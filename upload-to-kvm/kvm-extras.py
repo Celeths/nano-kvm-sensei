@@ -57,13 +57,13 @@ STOCK_EDID_DIR = os.environ.get("KVM_STOCK_EDID_DIR", "/kvmcomm/edid")
 LT6911_PROC_DIR = os.environ.get("KVM_LT6911_PROC_DIR", "/proc/lt6911_info")
 CUSTOM_EDID_FILENAME = "kvm-custom-live.edid"
 CUSTOM_EDID_SERIAL_B12 = 0x7E
-CUSTOM_EDID_MIN_W = 640
-CUSTOM_EDID_MAX_W = 3840
-CUSTOM_EDID_MIN_H = 480
-CUSTOM_EDID_MAX_H = 2160
-CUSTOM_EDID_MIN_FPS = 24
-CUSTOM_EDID_MAX_FPS = 144
-CUSTOM_EDID_MAX_PCLK_KHZ = 330000
+CUSTOM_EDID_MIN_W = 1
+CUSTOM_EDID_MAX_W = 4095
+CUSTOM_EDID_MIN_H = 1
+CUSTOM_EDID_MAX_H = 4095
+CUSTOM_EDID_MIN_FPS = 1
+CUSTOM_EDID_MAX_FPS = 240
+CUSTOM_EDID_MAX_PCLK_KHZ = 340000
 SLEEP_SERVICE = os.environ.get("KVM_SLEEP_SERVICE", "kvm-sleep.service")
 SLEEP_DROPIN_PATH = os.environ.get(
     "KVM_SLEEP_DROPIN",
@@ -525,12 +525,8 @@ async def _edid_wake_status() -> dict:
         low_power_active = False
 
     ep = cfg["edidPassthrough"]
-    if not hw["canPassthrough"]:
-        ep_active = False
-    elif isinstance(ep, bool):
-        ep_active = ep
-    else:
-        ep_active = not cfg["refreshEdidOnWake"]
+    # Off by default unless explicitly enabled (and hardware supports passthrough)
+    ep_active = bool(hw["canPassthrough"] and ep is True)
 
     ep_override = bool(ep is False and not cfg["refreshEdidOnWake"])
     return {
@@ -558,19 +554,22 @@ def _encode_pnp_id(code: str) -> bytes:
 
 def _cvt_rb_timing(hactive: int, vactive: int, vrefresh: float) -> tuple:
     """
-    Compute VESA CVT-RB timing parameters within NanoKVM Pro's ~336 MHz CSI-2 capture limit.
-    Uses CVT-RBv1 (hblank=160) up to 300 MHz, and CVT-RBv2 (hblank=80) up to 330 MHz.
+    Compute VESA CVT-RB timing parameters within NanoKVM Pro's 340 MHz HDMI capture limit.
+    Uses CVT-RBv1 (hblank=160) up to 300 MHz, and CVT-RBv2 (hblank=80) up to 340 MHz.
     Returns (pclk_khz, ha, hb, hfp, hs, va, vb, vfp, vs, hpol, vpol).
     """
     for hblank, hfp, hsync, cap_khz in ((160, 48, 32, 300000), (80, 8, 32, CUSTOM_EDID_MAX_PCLK_KHZ)):
         htotal = hactive + hblank
-        vblank_min_lines = max(6, math.ceil((460e-6 * vactive * vrefresh) / (1.0 - 460e-6 * vrefresh)))
+        denom = 1.0 - 460e-6 * vrefresh
+        if denom <= 0.05:
+            continue
+        vblank_min_lines = max(6, math.ceil((460e-6 * vactive * vrefresh) / denom))
         vfp = 3
         vsync = 5 if (hactive * 9 == vactive * 16) else (4 if (hactive * 3 == vactive * 4) else 6)
         vbp = max(6, vblank_min_lines - vfp - vsync)
         vblank = vfp + vsync + vbp
         vtotal = vactive + vblank
-        pclk_10khz = round((htotal * vtotal * vrefresh) / 10000.0)
+        pclk_10khz = max(1, round((htotal * vtotal * vrefresh) / 10000.0))
         pclk_khz = pclk_10khz * 10
         if pclk_khz <= cap_khz and 1 <= pclk_10khz <= 65535 and vblank < 4096:
             return (pclk_khz, hactive, hblank, hfp, hsync, vactive, vblank, vfp, vsync, 1, 0)
@@ -578,13 +577,15 @@ def _cvt_rb_timing(hactive: int, vactive: int, vrefresh: float) -> tuple:
 
 
 def _max_fps_for_res(width: int, height: int) -> int:
-    best = 0
-    for hz in range(CUSTOM_EDID_MIN_FPS, CUSTOM_EDID_MAX_FPS + 1):
+    lo, hi, best = CUSTOM_EDID_MIN_FPS, CUSTOM_EDID_MAX_FPS, 0
+    while lo <= hi:
+        mid = (lo + hi) // 2
         try:
-            _cvt_rb_timing(width, height, float(hz))
-            best = hz
+            _cvt_rb_timing(width, height, float(mid))
+            best = mid
+            lo = mid + 1
         except ValueError:
-            break
+            hi = mid - 1
     return best
 
 
@@ -629,11 +630,14 @@ def _build_custom_edid_bytes(width: int, height: int, fps: int, revision: int = 
         name_raw = name_raw + b"\n" + b" " * (12 - len(name_raw))
     name_desc = bytes([0x00, 0x00, 0x00, 0xFC, 0x00]) + name_raw
 
+    min_v = max(1, min(24, int(fps)))
     max_v = min(255, max(60, math.ceil(pclk_khz * 1000.0 / ((ha + hb) * (va + vb)))))
-    max_h = min(255, max(80, math.ceil(pclk_khz / float(ha + hb)) + 5))
+    h_khz = pclk_khz / float(ha + hb)
+    min_h = max(1, min(15, int(math.floor(h_khz))))
+    max_h = min(255, max(80, math.ceil(h_khz) + 5))
     range_desc = bytes([
         0x00, 0x00, 0x00, 0xFD, 0x00,
-        24, max_v, 15, max_h, 34, 0x01,
+        min_v, max_v, min_h, max_h, 34, 0x01,
         0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
     ])
 
@@ -760,12 +764,8 @@ def _validate_custom_edid_params(width: object, height: object, fps: object) -> 
 
     if w < CUSTOM_EDID_MIN_W or w > CUSTOM_EDID_MAX_W:
         raise ValueError(f"width must be between {CUSTOM_EDID_MIN_W} and {CUSTOM_EDID_MAX_W}")
-    if w % 8 != 0:
-        raise ValueError("width must be a multiple of 8")
     if h < CUSTOM_EDID_MIN_H or h > CUSTOM_EDID_MAX_H:
         raise ValueError(f"height must be between {CUSTOM_EDID_MIN_H} and {CUSTOM_EDID_MAX_H}")
-    if h % 2 != 0:
-        raise ValueError("height must be an even number")
 
     max_fps = _max_fps_for_res(w, h)
     if max_fps < CUSTOM_EDID_MIN_FPS:

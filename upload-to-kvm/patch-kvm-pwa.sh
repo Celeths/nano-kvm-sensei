@@ -128,15 +128,15 @@ import re, sys
 p = sys.argv[1]
 with open(p, "r", encoding="utf-8") as f:
     html = f.read()
-html = re.sub(r"[ \t]*<!-- KVM-PWA-START -->.*?<!-- KVM-PWA-END -->\r?\n?", "", html, flags=re.S)
+html = re.sub(r"[ \t]*<!-- [A-Z0-9_-]*PWA-START -->.*?<!-- [A-Z0-9_-]*PWA-END -->\r?\n?", "", html, flags=re.S)
 with open(p, "w", encoding="utf-8") as f:
     f.write(html)
 PY
       else
         TMP_CLEAN="${html_file}.unpatch.tmp"
         awk '
-          /<!-- KVM-PWA-START -->/ { in_block = 1; next }
-          in_block { if (/<!-- KVM-PWA-END -->/) in_block = 0; next }
+          /<!-- [A-Z0-9_-]*PWA-START -->/ { in_block = 1; next }
+          in_block { if (/<!-- [A-Z0-9_-]*PWA-END -->/) in_block = 0; next }
           { print }
         ' "$html_file" > "$TMP_CLEAN" && mv -f "$TMP_CLEAN" "$html_file"
       fi
@@ -1334,6 +1334,9 @@ cat <<'HTML' > "$SNIPPET_RAW"
       .kvm-pwa-custom-edid-hint[data-error="1"] {
         color: #ff7875;
       }
+      .kvm-pwa-custom-edid-hint[data-warn="1"] {
+        color: #faad14;
+      }
       .kvm-pwa-custom-edid-hint[data-ok="1"] {
         color: #73d13d;
       }
@@ -1461,6 +1464,9 @@ cat <<'HTML' > "$SNIPPET_RAW"
     </style>
     <script id="kvm-pwa-ios-enhancements">
       (() => {
+        if (window.__kvmSenseiLoaded) return;
+        window.__kvmSenseiLoaded = true;
+
         // 0b. Unlock & ungrey H.265 WebRTC / H.265 Direct in Screen -> Video Mode & Settings -> Screen
         // NanoKVM gates H.265 behind a session cookie (`h265=Enable`) and a `#disable-H.265` DOM sentinel.
         // Setting a persistent cookie before React mounts unlocks both menus immediately on every load.
@@ -1629,12 +1635,29 @@ cat <<'HTML' > "$SNIPPET_RAW"
 
         // 1. Keep page/app title locked to configured APP_NAME even if NanoKVM React Helmet updates it
         const APP_TITLE = '__KVM_PWA_APP_NAME_JS__';
+        let titleLockObs = null;
+        let titleLockHits = 0;
+        let titleLockWindow = 0;
         const lockTitle = () => {
-          if (document.title !== APP_TITLE) document.title = APP_TITLE;
+          if (document.title === APP_TITLE) return;
+          const now = Date.now();
+          if (now - titleLockWindow > 1000) {
+            titleLockWindow = now;
+            titleLockHits = 0;
+          }
+          if (++titleLockHits > 12) {
+            if (titleLockObs) {
+              titleLockObs.disconnect();
+              titleLockObs = null;
+            }
+            return;
+          }
+          document.title = APP_TITLE;
         };
         lockTitle();
         if (document.head) {
-          new MutationObserver(lockTitle).observe(document.head, {
+          titleLockObs = new MutationObserver(lockTitle);
+          titleLockObs.observe(document.head, {
             subtree: true,
             childList: true,
             characterData: true
@@ -1802,7 +1825,7 @@ cat <<'HTML' > "$SNIPPET_RAW"
           fps: 60,
           pclkMhz: 138.5,
           maxFps: 120,
-          maxPclkMhz: 330,
+          maxPclkMhz: 340,
           edidKey: CUSTOM_LIVE_EDID_KEY,
           previousEdid: 'E54-1080P60FPS',
           statusMsg: '',
@@ -1812,17 +1835,19 @@ cat <<'HTML' > "$SNIPPET_RAW"
         const computeCvtRbPclkKhz = (w, h, hz) => {
           const caps = [
             { hblank: 160, capKhz: 300000 },
-            { hblank: 80, capKhz: 330000 }
+            { hblank: 80, capKhz: 340000 }
           ];
           for (const c of caps) {
             const htotal = w + c.hblank;
-            const vblankMin = Math.max(6, Math.ceil((460e-6 * h * hz) / (1 - 460e-6 * hz)));
+            const denom = 1 - 460e-6 * hz;
+            if (denom <= 0.05) continue;
+            const vblankMin = Math.max(6, Math.ceil((460e-6 * h * hz) / denom));
             const vfp = 3;
             const vsync = w * 9 === h * 16 ? 5 : (w * 3 === h * 4 ? 4 : 6);
             const vbp = Math.max(6, vblankMin - vfp - vsync);
             const vblank = vfp + vsync + vbp;
             const vtotal = h + vblank;
-            const pclk10 = Math.round((htotal * vtotal * hz) / 10000);
+            const pclk10 = Math.max(1, Math.round((htotal * vtotal * hz) / 10000));
             const pclkKhz = pclk10 * 10;
             if (pclkKhz <= c.capKhz && pclk10 >= 1 && pclk10 <= 65535 && vblank < 4096) {
               return pclkKhz;
@@ -1832,10 +1857,15 @@ cat <<'HTML' > "$SNIPPET_RAW"
         };
 
         const computeMaxFpsForRes = (w, h) => {
-          let best = 0;
-          for (let hz = 24; hz <= 144; hz++) {
-            if (computeCvtRbPclkKhz(w, h, hz) !== null) best = hz;
-            else break;
+          let lo = 1, hi = 240, best = 0;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (computeCvtRbPclkKhz(w, h, mid) !== null) {
+              best = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
           }
           return best;
         };
@@ -1847,18 +1877,37 @@ cat <<'HTML' > "$SNIPPET_RAW"
           if (!Number.isInteger(w) || !Number.isInteger(h) || !Number.isInteger(hz)) {
             return { ok: false, msg: 'Enter whole numbers for W × H @ Hz' };
           }
-          if (w < 640 || w > 3840) return { ok: false, msg: 'Width must be 640–3840' };
-          if (w % 8 !== 0) return { ok: false, msg: 'Width must be a multiple of 8' };
-          if (h < 480 || h > 2160) return { ok: false, msg: 'Height must be 480–2160' };
-          if (h % 2 !== 0) return { ok: false, msg: 'Height must be an even number' };
+          if (w < 1 || w > 4095) return { ok: false, msg: 'Width must be 1–4095 (EDID limit)' };
+          if (h < 1 || h > 4095) return { ok: false, msg: 'Height must be 1–4095 (EDID limit)' };
           const maxFps = computeMaxFpsForRes(w, h);
-          if (maxFps < 24) return { ok: false, msg: w + '×' + h + ' exceeds 330 MHz KVM limit' };
-          if (hz < 24 || hz > maxFps) {
-            return { ok: false, msg: 'Max ' + maxFps + ' Hz at ' + w + '×' + h + ' (330 MHz limit)' };
+          if (maxFps < 1) return { ok: false, msg: w + '×' + h + ' exceeds 340 MHz KVM capture limit' };
+          if (hz < 1 || hz > maxFps) {
+            return { ok: false, msg: 'Max ' + maxFps + ' Hz at ' + w + '×' + h + ' (340 MHz KVM limit)' };
           }
           const pclkKhz = computeCvtRbPclkKhz(w, h, hz);
-          const pclkMhz = pclkKhz ? (pclkKhz / 1000).toFixed(1) : '?';
-          return { ok: true, w, h, hz, pclkMhz, maxFps, msg: pclkMhz + ' / 330 MHz · max ' + maxFps + ' Hz' };
+          const pclkMhzNum = pclkKhz ? pclkKhz / 1000 : 0;
+          const pclkMhz = pclkMhzNum.toFixed(1);
+          let warn = '';
+          if (pclkMhzNum < 25) {
+            warn = pclkMhz + ' MHz (<25 MHz HDMI floor; host may reject)';
+          } else if (w % 2 !== 0 || h % 2 !== 0) {
+            warn = pclkMhz + ' / 340 MHz (odd size; H.264/H.265 may dislike)';
+          }
+          return {
+            ok: true,
+            w,
+            h,
+            hz,
+            pclkMhz,
+            maxFps,
+            warn: !!warn,
+            msg: warn || (pclkMhz + ' / 340 MHz · max ' + maxFps + ' Hz')
+          };
+        };
+
+        const setText = (el, text) => {
+          const next = text == null ? '' : String(text);
+          if (el && el.textContent !== next) el.textContent = next;
         };
 
         const formatCustomEdidLabel = () =>
@@ -1872,36 +1921,36 @@ cat <<'HTML' > "$SNIPPET_RAW"
             desc.classList.remove('kvm-pwa-edid-wake-override');
             if (!edidWakeState.loaded && edidWakeState.inFlight) {
               toggle.disabled = true;
-              desc.textContent = 'Checking status...';
+              setText(desc, 'Checking status...');
               return;
             }
             if (edidWakeState.unauthorized) {
               toggle.setAttribute('aria-checked', 'true');
               toggle.disabled = true;
-              desc.textContent = 'Session unauthorized — reload page to refresh login';
+              setText(desc, 'Session unauthorized — reload page to refresh login');
               return;
             }
             if (edidWakeState.unavailable) {
               toggle.setAttribute('aria-checked', 'true');
               toggle.disabled = true;
-              desc.textContent = 'Control bridge unavailable (check kvm-extras.service)';
+              setText(desc, 'Control bridge unavailable (check kvm-extras.service)');
               return;
             }
             toggle.setAttribute('aria-checked', edidWakeState.refreshEdidOnWake ? 'true' : 'false');
             toggle.disabled = edidWakeState.busy;
             if (edidWakeState.busy) {
-              desc.textContent = 'Saving...';
+              setText(desc, 'Saving...');
             } else if (edidWakeState.errorMsg) {
-              desc.textContent = edidWakeState.errorMsg;
+              setText(desc, edidWakeState.errorMsg);
             } else if (edidWakeState.shimInstalled === false) {
-              desc.textContent = 'Sleep hook not installed — run patch-kvm-pwa.sh on the KVM';
+              setText(desc, 'Sleep hook not installed — run patch-kvm-pwa.sh on the KVM');
             } else if (edidWakeState.edidPassthroughOverride) {
-              desc.textContent = 'Overridden — EDID Passthrough is off (KVM EDID refreshes on wake)';
+              setText(desc, 'Overridden — EDID Passthrough is off (KVM EDID refreshes on wake)');
               desc.classList.add('kvm-pwa-edid-wake-override');
             } else if (edidWakeState.refreshEdidOnWake) {
-              desc.textContent = 'Applies KVM EDID when waking from Low Power Mode';
+              setText(desc, 'Applies KVM EDID when waking from Low Power Mode');
             } else {
-              desc.textContent = 'Keeps passthrough monitor EDID when waking from Low Power Mode';
+              setText(desc, 'Keeps passthrough monitor EDID when waking from Low Power Mode');
             }
           });
         };
@@ -2020,10 +2069,10 @@ cat <<'HTML' > "$SNIPPET_RAW"
             if (uploadBtn) {
               uploadBtn.disabled = customEdidUploading;
               const lblSpan = uploadBtn.querySelector('span');
-              if (lblSpan) lblSpan.textContent = customEdidUploading ? 'Uploading...' : 'Upload Custom EDID (.bin)';
+              if (lblSpan) setText(lblSpan, customEdidUploading ? 'Uploading...' : 'Upload Custom EDID (.bin)');
             }
             if (statusEl) {
-              statusEl.textContent = customEdidUploadMsg;
+              setText(statusEl, customEdidUploadMsg);
             }
           });
         };
@@ -2047,24 +2096,24 @@ cat <<'HTML' > "$SNIPPET_RAW"
               if (ptSub) {
                 delete ptSub.dataset.error;
                 if (!edidWakeState.loaded && edidWakeState.inFlight) {
-                  ptSub.textContent = 'Checking...';
+                  setText(ptSub, 'Checking...');
                 } else if (edidWakeState.unauthorized) {
-                  ptSub.textContent = 'Reload to sign in';
+                  setText(ptSub, 'Reload to sign in');
                   ptSub.dataset.error = '1';
                 } else if (edidWakeState.unavailable) {
-                  ptSub.textContent = 'Bridge unavailable';
+                  setText(ptSub, 'Bridge unavailable');
                   ptSub.dataset.error = '1';
                 } else if (edidWakeState.busy) {
-                  ptSub.textContent = 'Switching...';
+                  setText(ptSub, 'Switching...');
                 } else if (edidWakeState.errorMsg) {
-                  ptSub.textContent = edidWakeState.errorMsg;
+                  setText(ptSub, edidWakeState.errorMsg);
                   ptSub.dataset.error = '1';
                 } else if (!edidWakeState.loopoutOn) {
-                  ptSub.textContent = 'HDMI Passthrough is off';
+                  setText(ptSub, 'HDMI Passthrough is off');
                 } else if (!edidWakeState.monitorConnected) {
-                  ptSub.textContent = 'No HDMI OUT monitor';
+                  setText(ptSub, 'No HDMI OUT monitor');
                 } else {
-                  ptSub.textContent = '';
+                  setText(ptSub, '');
                 }
               }
             }
@@ -2124,7 +2173,7 @@ cat <<'HTML' > "$SNIPPET_RAW"
               const cToggle = customBar.querySelector('button[role="switch"]');
               const editor = customBar.querySelector('[data-kvm-pwa-custom-edid-editor="1"]');
               if (trigger) trigger.dataset.active = customActive ? '1' : '0';
-              if (pill) pill.textContent = formatCustomEdidLabel();
+              if (pill) setText(pill, formatCustomEdidLabel());
               if (cToggle) {
                 cToggle.setAttribute('aria-checked', customActive ? 'true' : 'false');
                 cToggle.disabled = !customEdidState.loaded || customEdidState.busy || customEdidState.unavailable || customEdidState.unauthorized || edidSwitching;
@@ -2558,7 +2607,7 @@ cat <<'HTML' > "$SNIPPET_RAW"
 
             // Hide all stock children (stock presets, custom trash rows, guide link, upload button) without mutating React's own nodes
             for (const child of Array.from(content.children)) {
-              if (child.dataset.kvmPwaEdidPanel !== '1') {
+              if (child.dataset.kvmPwaEdidPanel !== '1' && child.dataset.kvmPwaEdidStockHidden !== '1') {
                 child.dataset.kvmPwaEdidStockHidden = '1';
               }
             }
@@ -2662,9 +2711,9 @@ cat <<'HTML' > "$SNIPPET_RAW"
               const wIn = document.createElement('input');
               wIn.type = 'number';
               wIn.className = 'kvm-pwa-custom-edid-input';
-              wIn.min = '640';
-              wIn.max = '3840';
-              wIn.step = '8';
+              wIn.min = '1';
+              wIn.max = '4095';
+              wIn.step = '1';
               wIn.placeholder = 'Width';
               wIn.setAttribute('aria-label', 'Width');
 
@@ -2675,9 +2724,9 @@ cat <<'HTML' > "$SNIPPET_RAW"
               const hIn = document.createElement('input');
               hIn.type = 'number';
               hIn.className = 'kvm-pwa-custom-edid-input';
-              hIn.min = '480';
-              hIn.max = '2160';
-              hIn.step = '2';
+              hIn.min = '1';
+              hIn.max = '4095';
+              hIn.step = '1';
               hIn.placeholder = 'Height';
               hIn.setAttribute('aria-label', 'Height');
 
@@ -2688,8 +2737,8 @@ cat <<'HTML' > "$SNIPPET_RAW"
               const hzIn = document.createElement('input');
               hzIn.type = 'number';
               hzIn.className = 'kvm-pwa-custom-edid-input is-hz';
-              hzIn.min = '24';
-              hzIn.max = '144';
+              hzIn.min = '1';
+              hzIn.max = '240';
               hzIn.step = '1';
               hzIn.placeholder = 'Hz';
               hzIn.setAttribute('aria-label', 'Refresh rate (Hz)');
@@ -2722,31 +2771,33 @@ cat <<'HTML' > "$SNIPPET_RAW"
                 }
                 const isActive = !edidWakeState.edidPassthroughActive && !!customEdidState.enabled;
                 const btnSpan = refreshBtn.querySelector('span');
-                if (btnSpan) btnSpan.textContent = isActive ? 'Refresh' : 'Save';
+                if (btnSpan) setText(btnSpan, isActive ? 'Refresh' : 'Save');
                 refreshBtn.title = isActive
                   ? 'Generate and flash new Custom EDID now'
                   : 'Save dimensions for Custom EDID';
 
                 const check = validateCustomEdidInputs(wIn.value, hIn.value, hzIn.value);
                 delete hint.dataset.error;
+                delete hint.dataset.warn;
                 delete hint.dataset.ok;
                 if (customEdidState.busy) {
-                  hint.textContent = customEdidState.statusMsg || 'Applying...';
+                  setText(hint, customEdidState.statusMsg || 'Applying...');
                   refreshBtn.disabled = true;
                 } else if (!check.ok) {
-                  hint.textContent = check.msg;
+                  setText(hint, check.msg);
                   hint.dataset.error = '1';
                   refreshBtn.disabled = true;
                 } else if (customEdidState.statusError && customEdidState.statusMsg) {
-                  hint.textContent = customEdidState.statusMsg;
+                  setText(hint, customEdidState.statusMsg);
                   hint.dataset.error = '1';
                   refreshBtn.disabled = false;
                 } else if (customEdidState.statusMsg && !editorDirty) {
-                  hint.textContent = customEdidState.statusMsg + ' · ' + check.msg;
+                  setText(hint, customEdidState.statusMsg + ' · ' + check.msg);
                   hint.dataset.ok = '1';
                   refreshBtn.disabled = false;
                 } else {
-                  hint.textContent = check.msg;
+                  setText(hint, check.msg);
+                  if (check.warn) hint.dataset.warn = '1';
                   refreshBtn.disabled = !customEdidState.loaded || customEdidState.unavailable || customEdidState.unauthorized;
                 }
               };
@@ -2839,9 +2890,8 @@ cat <<'HTML' > "$SNIPPET_RAW"
               if (!edidLoadedOnce) refreshEdidState();
               refreshEdidWakeState();
               refreshCustomEdidState();
+              syncEdidUI();
             }
-
-            syncEdidUI();
           }
         };
 
@@ -5627,7 +5677,7 @@ cat <<'HTML' > "$SNIPPET_RAW"
           setTimeout(checkDeferredMobilePWA, 150);
           scheduleViewportSync();
           enhanceUI();
-          new MutationObserver((mutations) => {
+          const bodyObs = new MutationObserver((mutations) => {
             let needsEnhance = false;
             for (const m of mutations) {
               if (m.addedNodes.length > 0 || m.removedNodes.length > 0) {
@@ -5635,8 +5685,15 @@ cat <<'HTML' > "$SNIPPET_RAW"
                 break;
               }
             }
-            if (needsEnhance) enhanceUI();
-          }).observe(document.body, { childList: true, subtree: true });
+            if (needsEnhance) {
+              try {
+                enhanceUI();
+              } finally {
+                bodyObs.takeRecords();
+              }
+            }
+          });
+          bodyObs.observe(document.body, { childList: true, subtree: true });
         };
 
         if (document.readyState === 'loading') {
@@ -5793,9 +5850,9 @@ with open(index_path, "r", encoding="utf-8") as f:
 with open(snippet_path, "r", encoding="utf-8") as f:
     snippet = f.read().rstrip("\n")
 
-# Remove any previously injected block
+# Remove any previously injected block (including legacy/renamed *-PWA-START/END blocks)
 html = re.sub(
-    r"[ \t]*<!-- KVM-PWA-START -->.*?<!-- KVM-PWA-END -->\r?\n?",
+    r"[ \t]*<!-- [A-Z0-9_-]*PWA-START -->.*?<!-- [A-Z0-9_-]*PWA-END -->\r?\n?",
     "",
     html,
     flags=re.S,
@@ -5804,7 +5861,7 @@ html = re.sub(
 # and original favicon <link> (when custom icons exist) so stale pre-marker tags never linger
 html = re.sub(r"[ \t]*<title[^>]*>.*?</title>\r?\n?", "", html, flags=re.I | re.S)
 html = re.sub(
-    r'[ \t]*<meta[^>]+name=["\'](?:viewport|apple-mobile-web-app-[^"\']*|mobile-web-app-capable|kvm-pwa-entry|theme-color)["\'][^>]*>\r?\n?',
+    r'[ \t]*<meta[^>]+name=["\'](?:viewport|apple-mobile-web-app-[^"\']*|mobile-web-app-capable|[a-z0-9_-]*entry|theme-color)["\'][^>]*>\r?\n?',
     "",
     html,
     flags=re.I,
@@ -5841,9 +5898,9 @@ patch_with_awk() {
       snippet = (snippet == "" ? $0 : snippet "\n" $0)
       next
     }
-    /<!-- KVM-PWA-START -->/ { in_block = 1; next }
+    /<!-- [A-Z0-9_-]*PWA-START -->/ { in_block = 1; next }
     in_block {
-      if (/<!-- KVM-PWA-END -->/) in_block = 0
+      if (/<!-- [A-Z0-9_-]*PWA-END -->/) in_block = 0
       next
     }
     {
@@ -5877,7 +5934,7 @@ patch_with_awk() {
 }
 
 for html_file in $TARGETS; do
-  if ! grep -q "KVM-PWA-START" "$html_file"; then
+  if [ ! -f "${html_file}.orig" ] && ! grep -qE -- "-PWA-START -->" "$html_file"; then
     cp "$html_file" "${html_file}.orig"
   fi
 
@@ -6161,7 +6218,7 @@ if [ -z "$CUSTOM_DIR" ] && [ -f "$SCRIPT_DIR/kvm-touch-gadget.py" ] && command -
   chmod +x "$SCRIPT_DIR/kvm-touch-gadget.py"
   for usbdev_path in /kvmapp/scripts/usbdev.sh /dev/shm/kvmapp/scripts/usbdev.sh; do
     [ -f "$usbdev_path" ] || continue
-    if ! grep -q "KVM-MULTITOUCH-FUNCS-START" "$usbdev_path"; then
+    if [ ! -f "${usbdev_path}.orig" ] && ! grep -q "KVM-MULTITOUCH-FUNCS-START" "$usbdev_path"; then
       cp "$usbdev_path" "${usbdev_path}.orig"
     fi
     MT_RC=0
