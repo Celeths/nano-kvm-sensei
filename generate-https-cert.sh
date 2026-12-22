@@ -1,5 +1,5 @@
 #!/bin/sh
-# Generate a private Local Root CA (100-year) + trusted HTTPS leaf cert for NanoKVM Pro.
+# NanoKVM Sensei — Generate a private Local Root CA (100-year) + trusted HTTPS leaf cert.
 #
 # Why you need this on iOS/iPadOS:
 #   iOS requires a trusted HTTPS certificate for PWA Home Screen icons (WebClip daemon),

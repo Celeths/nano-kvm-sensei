@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply NanoKVM Pro iOS/iPadOS Web App (PWA) patch
+Description=Apply NanoKVM Sensei enhancements on boot
 After=local-fs.target
 Before=kvmcomm.service nanokvm.service kvmd-nginx.service
 

@@ -1,6 +1,18 @@
+# Private TLS keys & generated certs — NEVER commit!
+ca-keep-private/
+upload-to-kvm/server.crt
+upload-to-kvm/server.key
+*.key
+*.crt
+*.csr
+*.srl
+
+# Compiled binaries & local overrides
+upload-to-kvm/libkvm_audio_fix.so
+upload-to-kvm/config.env
+
+# OS & Python artifacts
 .DS_Store
-.AppleDouble
-.LSOverride
-._*
-.Spotlight-V100
-.Trashes
+__pycache__/
+*.pyc
+*.pyo

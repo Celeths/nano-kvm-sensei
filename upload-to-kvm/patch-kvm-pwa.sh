@@ -1,6 +1,5 @@
 #!/bin/sh
-# Update-safe iOS/iPadOS Web App (PWA) + "Stretch to window" + HTTPS cert installer
-# for Sipeed NanoKVM Pro
+# NanoKVM Sensei — Update-safe enhancement suite & PWA patcher for Sipeed NanoKVM Pro
 #
 # Usage:
 #   /root/kvm/patch-kvm-pwa.sh                       # install/update (auto-detect web root)
@@ -36,8 +35,9 @@ while [ $# -gt 0 ]; do
       KEEP_CERT=1
       ;;
     -h|--help)
+      echo "NanoKVM Sensei — Installer & Reverter"
       echo "Usage:"
-      echo "  $0 [WEB_DIR]                     Install or update the PWA patch"
+      echo "  $0 [WEB_DIR]                     Install or update NanoKVM Sensei"
       echo "  $0 --uninstall [--keep-cert]     Revert all changes back to stock (aliases: --revert, --undo)"
       exit 0
       ;;
@@ -5988,7 +5988,7 @@ if [ -z "$CUSTOM_DIR" ] && [ -d /etc/systemd/system ]; then
     VNC_UNIT_TMP="$TMP_DIR/nanokvm-vnc.service"
     cat <<UNIT > "$VNC_UNIT_TMP"
 [Unit]
-Description=NanoKVM Pro On-Demand VNC Server (RFB 3.8)
+Description=NanoKVM Sensei On-Demand VNC Server (RFB 3.8)
 After=network.target nanokvm.service
 
 [Service]
@@ -6015,7 +6015,7 @@ UNIT
     EXTRAS_UNIT_TMP="$TMP_DIR/kvm-extras.service"
     cat <<UNIT > "$EXTRAS_UNIT_TMP"
 [Unit]
-Description=NanoKVM Pro Extras Control Bridge
+Description=NanoKVM Sensei Extras Control Bridge
 After=network.target nanokvm.service
 
 [Service]
