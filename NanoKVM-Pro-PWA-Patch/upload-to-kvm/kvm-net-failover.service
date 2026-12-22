@@ -1,0 +1,13 @@
+[Unit]
+Description=NanoKVM Pro Active-Standby Ethernet to Wi-Fi Failover
+After=network.target wifi.service kvmcomm.service
+Wants=wifi.service
+
+[Service]
+Type=simple
+ExecStart=/root/kvm/kvm-net-failover.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

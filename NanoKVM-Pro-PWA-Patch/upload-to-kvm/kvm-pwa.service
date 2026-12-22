@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply NanoKVM Pro iOS/iPadOS Web App (PWA) patch
+After=local-fs.target
+Before=kvmcomm.service nanokvm.service kvmd-nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/root/kvm/patch-kvm-pwa.sh
+
+[Install]
+WantedBy=multi-user.target

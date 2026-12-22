@@ -1,0 +1,32 @@
+# NanoKVM Pro PWA Patch Configuration
+# Edit the options below, upload upload-to-kvm/ to /root/kvm/, and run:
+#   /root/kvm/patch-kvm-pwa.sh
+
+# Browser tab title and iOS/iPadOS Home Screen app name
+name: "NanoKVM Pro"
+short_name: "NanoKVM"
+description: "NanoKVM Pro Web App"
+
+# Optional active-standby Ethernet -> Wi-Fi failover (keeps eth0 primary, parks wlan0,
+# fails over to wlan0 automatically if Ethernet drops and fails back when restored)
+wifi_failover: false
+
+# Built-in EDID profiles shown in Screen -> EDID and Settings -> Screen -> EDID.
+# Set any profile to false to hide it (disabled extra .edid profiles are also not installed).
+edids:
+  "16:9 4k 39": true
+  "16:9 4k 30": true
+  "16:9 2k 60": true
+  "16:9 1080p 120": true
+  "16:9 1080p 60": true
+  "16:10 4k 30": true
+  "16:10 2k 60": true
+  "16:10 1080p 120": true
+  "16:10 1080p 60": true
+  "4:3 1440p 90": true
+  "4:3 1440p 60": true
+  "4:3 1200p 120": true
+  "2:1 1080p 120": true
+  "2:1 1080p 90": true
+  "2:1 1080p 60": true
+  "21:9 2k 60": true
